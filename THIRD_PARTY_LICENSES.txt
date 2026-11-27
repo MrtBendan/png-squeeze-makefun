@@ -1,0 +1,5 @@
+Bundled Zopfli WebAssembly compressor
+Source: @gfx/zopfli 1.0.15, https://github.com/gfx/universal-zopfli-js
+License: Apache-2.0; see zopfli/LICENSE.md.
+The bundled WebAssembly derives from google/zopfli, also Apache-2.0.
+The tiny node_modules/base64-js adapter is original glue using Node Buffer; it implements only toByteArray needed by the loader.

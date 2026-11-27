@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants, deflateSync, inflateSync } from 'node:zlib';
+import { zlibAsync } from './zopfli/index.js';
 
 const INPUT = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -242,33 +243,43 @@ function pngOf(width, height, form, compressed) {
   return Buffer.concat(chunks);
 }
 
-const FILTER_CHOICES = [0, 1, 2, 3, 4, 'minsum', 'pairs'];
+const FILTER_CHOICES = [0, 1, 2, 3, 4, 'minsum'];
+const MULTICHANNEL_FILTER_CHOICES = [...FILTER_CHOICES, 'pairs'];
 const COMPRESSORS = [
   { level: 9, strategy: constants.Z_DEFAULT_STRATEGY },
   { level: 9, strategy: constants.Z_FILTERED },
   { level: 9, strategy: constants.Z_RLE },
 ];
 
-function encode(rgba, width, height) {
-  let bestForm = null, bestCompressed = null, bestSize = Infinity;
+async function encode(rgba, width, height) {
+  let bestForm = null, bestCompressed = null, bestRaw = null, bestSize = Infinity;
   for (const form of formsOf(rgba, width, height)) {
     const overhead = (form.plte ? 12 + form.plte.length : 0) + (form.trns ? 12 + form.trns.length : 0);
-    for (const choice of FILTER_CHOICES) {
+    for (const choice of (form.colourType === 3 ? FILTER_CHOICES : MULTICHANNEL_FILTER_CHOICES)) {
       const raw = filtered(form.samples, width, height, form.bpp, choice);
       for (const options of COMPRESSORS) {
         const compressed = deflateSync(raw, options);
         const size = compressed.length + overhead;
-        if (size < bestSize) { bestSize = size; bestForm = form; bestCompressed = compressed; }
+        if (size < bestSize) { bestSize = size; bestForm = form; bestCompressed = compressed; bestRaw = raw; }
       }
     }
+  }
+  const tryZopfli = bestForm.bpp === 1 || (bestForm.bpp === 3 && bestSize < 60000);
+  if (tryZopfli) {
+    const zopfli = Buffer.from(await zlibAsync(bestRaw, { numiterations: 1, blocksplitting: false, blocksplittingmax: 15 }));
+    if (zopfli.length < bestCompressed.length) bestCompressed = zopfli;
   }
   return pngOf(width, height, bestForm, bestCompressed);
 }
 
-for (const id of readdirSync(INPUT).sort()) {
-  const image = decodeInput(readFileSync(join(INPUT, id, 'image.png')));
-  const answer = encode(image.rgba, image.width, image.height);
-  const dir = join(OUTPUT, id);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'image.png'), answer);
+async function main() {
+  for (const id of readdirSync(INPUT).sort()) {
+    const image = decodeInput(readFileSync(join(INPUT, id, 'image.png')));
+    const answer = await encode(image.rgba, image.width, image.height);
+    const dir = join(OUTPUT, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'image.png'), answer);
+  }
 }
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });
